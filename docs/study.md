@@ -78,8 +78,8 @@ choose with numbers.
 
 **F6 — Ride-through and headroom are admission fields, not facility
 trivia.** F4 makes cooling loss a first-class fault. The next step is to
-ask it at the moment a job starts, which `cooling/admission.py` does with
-three fields the model already had. Two of them are properties of the
+evaluate a proposed job start under declared planning assumptions, which
+`cooling/admission.py` does with three fields the model already had. Two of them are properties of the
 destination and no amount of sequencing helps: a job needing 30 s of
 ride-through is refused on a direct-to-chip room at 132 kW/rack (~11 s)
 and admitted on an immersion room at the *same density* (~303 s) — the
@@ -94,6 +94,15 @@ separate feeders and nothing else changes: the start admits. The order of
 checks is fixed and stated — destination first, feeder last — because
 telling an operator to stagger a start that was never going to fit is
 worse than saying no.
+
+The headroom calculation uses climate-average planning PUE: the climate
+archetypes specify synthetic free-cooling fractions of a year. It is not an
+instantaneous or worst-hour PUE estimate. For example, 105 direct-to-chip racks
+at 100 kW/rack draw a modeled 10.89375 MW at default PUE 1.0375, but 12.39 MW
+with the same rung's no-free-cooling assumption. An 11 MW hall feed fits the
+first calculation and not the second. Thus `ADMIT` does not establish peak
+facility safety. The [executable example](admission-planning-limits.md) shows
+both assumptions and a corrected-feed control without changing model defaults.
 
 ## 3. The validation project
 
