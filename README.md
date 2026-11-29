@@ -30,7 +30,8 @@ dry rejection gives the water back for a modeled +0.015-0.08 PUE
 admission fields** — at one density two rungs that both cool it give
 opposite answers to a job needing 30 s of buffer, and two halls sharing a
 feeder turn an admissible start into a *stagger*: the load fits, the
-transition does not.
+transition does not. These are planning-model verdicts: annual climate-average
+PUE does not establish instantaneous peak electrical headroom.
 
 *Part of the DIMAGGI series on turning GPU capital into usable compute —
 cooling sits upstream of `nominal` in `usable = nominal × network ×
@@ -65,10 +66,16 @@ pue-ladder validate                           # model vs public record
 ```
 
 `gate` exits non-zero when the rung can't cool the density — usable as a
-CI gate for infrastructure-as-code. `admit` asks the narrower question a
-control plane asks at job start: ride-through and hall headroom are
+CI gate for infrastructure-as-code. `admit` evaluates a proposed job start
+under the declared planning assumptions: ride-through and hall headroom are
 properties of the destination and cannot be sequenced away; only a shared
 feeder's step limit can, and that one is a stagger rather than a refusal.
+The PUE calculation uses synthetic annual free-cooling fractions, not current
+weather or measured plant draw. `ADMIT` is therefore not a peak-power safety
+clearance or authority to energize equipment. See the
+[reproducible planning-limit example](docs/admission-planning-limits.md) for a
+case that fits at average PUE but exceeds the hall feed without free cooling.
+
 It exits non-zero when no rung admits the start as submitted. Every constant (density ceilings, PUE
 floors and penalties, retrofit $/kW, thermal buffers) is an exposed field
 on `cooling.ladder.RUNGS`, deliberately easy to override and rerun.
