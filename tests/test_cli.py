@@ -69,6 +69,32 @@ class TestCli(unittest.TestCase):
                           "--pue-from", "1.5", "--pue-to", "1.2")
         self.assertEqual(code, 2)
 
+    def test_admission_verdicts_keep_planning_limits_visible(self):
+        cases = (
+            (("--density", "100", "--racks", "1", "--feeder-step-mw", "10"), 0, "ADMIT"),
+            (("--density", "100", "--racks", "1000"), 1, "DENY"),
+            (("--density", "100", "--racks", "10", "--halls", "2", "--feeder-step-mw", "1.5"), 1, "STAGGER"),
+            (("--density", "250"), 1, "no rung on the ladder"),
+        )
+        for args, expected_code, verdict in cases:
+            with self.subTest(args=args):
+                code, out = run("admit", *args)
+                self.assertEqual(code, expected_code)
+                self.assertIn(verdict, out)
+                self.assertIn("Planning model: annual climate-average PUE", out)
+                self.assertIn("not instantaneous or worst-hour draw", out)
+                self.assertIn("No peak-power safety clearance or authority to energize equipment.", out)
+                self.assertLess(out.index("Planning model:"), out.index(verdict))
+
+    def test_admission_help_states_planning_boundary(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit) as exit:
+            main(["admit", "--help"])
+        self.assertEqual(exit.exception.code, 0)
+        text = " ".join(buf.getvalue().split())
+        self.assertIn("annual climate-average PUE", text)
+        self.assertIn("not peak-power safety clearance or authority to energize equipment", text)
+
     def test_nonfinite_admission_inputs_exit_2(self):
         for flag in ("--density", "--feed-mw", "--feeder-limit-mw",
                      "--feeder-step-mw", "--need-ride-through"):
