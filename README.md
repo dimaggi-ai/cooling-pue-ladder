@@ -61,7 +61,7 @@ pue-ladder ladder                             # the rungs, priced
 pue-ladder gate --density 120 --rung contained-air   # exit 1: BLOCKED
 pue-ladder capacity --feed-mw 10 --pue-from 1.56 --pue-to 1.2
 pue-ladder fleet                              # the two-fleets demo
-pue-ladder admit --density 132 --need-ride-through 30   # who may start now
+pue-ladder admit --density 132 --need-ride-through 30   # evaluate the proposed start under planning assumptions
 pue-ladder validate                           # model vs public record
 ```
 
@@ -76,7 +76,7 @@ clearance or authority to energize equipment. See the
 [reproducible planning-limit example](docs/admission-planning-limits.md) for a
 case that fits at average PUE but exceeds the hall feed without free cooling.
 
-It exits non-zero when no rung admits the start as submitted. Every constant (density ceilings, PUE
+The `admit` command exits non-zero when no rung admits the start as submitted. Every constant (density ceilings, PUE
 floors and penalties, retrofit $/kW, thermal buffers) is an exposed field
 on `cooling.ladder.RUNGS`, deliberately easy to override and rerun.
 

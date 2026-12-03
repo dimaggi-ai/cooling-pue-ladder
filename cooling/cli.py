@@ -77,8 +77,11 @@ def _cmd_fleet(args):
 
 
 def _cmd_admit(args):
-    """Ride-through and headroom asked at the moment a job starts."""
+    """Evaluate ride-through and headroom under declared planning assumptions."""
     fits = ladder.feasible_rungs(args.density)
+    print("Planning model: annual climate-average PUE, not instantaneous or "
+          "worst-hour draw. No peak-power safety clearance or authority to "
+          "energize equipment.\n")
     if not fits:
         print(f"no rung on the ladder cools {args.density:.0f} kW/rack")
         return 1
@@ -157,7 +160,9 @@ def main(argv=None):
     f = sub.add_parser("fleet")
     f.add_argument("--seed", type=int, default=7)
 
-    a = sub.add_parser("admit")
+    a = sub.add_parser("admit", help="evaluate a proposed start under planning assumptions",
+                       description="Planning arithmetic with annual climate-average PUE; "
+                       "not peak-power safety clearance or authority to energize equipment.")
     a.add_argument("--density", type=float, required=True,
                    help="rack power of the start, kW")
     a.add_argument("--need-ride-through", type=float, default=0.0,
