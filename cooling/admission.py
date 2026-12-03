@@ -1,9 +1,9 @@
 """Ride-through and headroom as admission fields.
 
-The ladder answers "can this rung cool that density." A control plane has to
-answer a narrower question at the moment a job starts: *given what is already
-running, may this start light up now?* Three fields decide it, and all three
-already exist in the model — they were just never asked at admission time.
+The ladder answers "can this rung cool that density." Admission evaluates a
+proposed start against declared planning inputs, including modeled existing
+load. Three fields determine the planning verdict; none measures whether a
+physical plant can safely energize that start now.
 
 **Ride-through.** ``ladder.ride_through_s`` gives the seconds of thermal buffer
 after total cooling loss. A job that needs longer than the hall holds is not
@@ -25,7 +25,9 @@ away; only the third can. A denial from either of the first two is reported even
 when the feeder would also have complained, because telling an operator to
 stagger a start that was never going to fit is worse than saying no.
 
-Scope: this is admission arithmetic over declared inputs. It does not measure a
+Scope: this is planning arithmetic using annual climate-average PUE, not
+instantaneous or worst-hour draw or a peak-power safety clearance. It grants
+no authority to energize equipment. It does not measure a
 plant, model a transient, or know what a real feeder does with an inrush. The
 step limit is an input, not a prediction.
 """

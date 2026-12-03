@@ -1,4 +1,4 @@
-"""Admission: ride-through and headroom asked at the moment a job starts."""
+"""Admission: ride-through and headroom asked under declared planning assumptions."""
 
 import sys
 import unittest
