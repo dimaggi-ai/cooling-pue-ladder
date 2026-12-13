@@ -57,6 +57,21 @@ class TestCli(unittest.TestCase):
         self.assertIn("+1.67 MW", out)
         self.assertIn("SIMULATED", out)
 
+    def test_capacity_refuses_finite_feeds_beyond_scenario(self):
+        args = ("capacity", "--pue-from", "1.5", "--pue-to", "1.2", "--feed-mw")
+        for value in ("1000.0000000000001", "1e306"):
+            with self.subTest(feed=value), contextlib.redirect_stderr(io.StringIO()) as err:
+                code, out = run(*args, value)
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertIn("scenario", err.getvalue())
+                self.assertIn("1000 MW", err.getvalue())
+                self.assertNotIn("Traceback", err.getvalue())
+        code, out = run(*args, "1000")
+        self.assertEqual(code, 0)
+        self.assertIn("+166.67 MW", out)
+        self.assertIn("SIMULATED", out)
+
     def test_capacity_prints_freed_mw(self):
         code, out = run("capacity", "--feed-mw", "10",
                         "--pue-from", "1.5", "--pue-to", "1.2")
