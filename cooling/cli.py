@@ -150,7 +150,8 @@ def main(argv=None):
     g.add_argument("--rung", choices=[r.name for r in ladder.RUNGS])
 
     c = sub.add_parser("capacity")
-    c.add_argument("--feed-mw", type=float, default=10.0)
+    c.add_argument("--feed-mw", type=float, default=10.0,
+                   help=f"reference site feed in MW (0 < feed <= {capacity.MAX_REFERENCE_FEED_MW})")
     c.add_argument("--pue-from", type=float, required=True)
     c.add_argument("--pue-to", type=float, required=True)
 

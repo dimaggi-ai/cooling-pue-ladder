@@ -19,11 +19,25 @@ GPUS_PER_NODE = 8
 # retrofit comparison. Planning anchor, not a quote.
 NEW_BUILD_USD_PER_MW = 10_000_000.0
 
+# The "reference feed" scenario in evidence.json declares [0, 1000] MW.
+# This bounds the comparison the model supports, not physical site size.
+MAX_REFERENCE_FEED_MW = 1000
+
+
+def _check_site_power(mw: float, field: str) -> None:
+    if mw > MAX_REFERENCE_FEED_MW:
+        raise ValueError(
+            f"finite {field} exceeds the reference feed scenario limit "
+            f"of {MAX_REFERENCE_FEED_MW} MW")
+
+
+
 def it_mw(feed_mw: float, pue_value: float) -> float:
     """IT megawatts deliverable from a utility feed at a given PUE."""
     finite_number(feed_mw, "feed", positive=True)
     finite_number(pue_value, "PUE", minimum=1.0)
-    return feed_mw / pue_value
+    _check_site_power(feed_mw, "feed")
+    return finite_number(feed_mw / pue_value, "IT megawatts", positive=True)
 
 
 def freed_mw(feed_mw: float, pue_from: float, pue_to: float) -> float:
@@ -34,6 +48,8 @@ def freed_mw(feed_mw: float, pue_from: float, pue_to: float) -> float:
 def h100_equivalents(mw: float) -> int:
     """Freed IT megawatts expressed as DGX-H100-node GPU counts [11]."""
     finite_number(mw, "megawatts", minimum=0.0)
+    # PUE >= 1 means IT headroom cannot exceed the reference feed.
+    _check_site_power(mw, "megawatts")
     node_count = finite_number(mw * 1000.0 / H100_NODE_KW, "node equivalent")
     return int(node_count) * GPUS_PER_NODE
 

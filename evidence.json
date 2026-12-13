@@ -706,7 +706,7 @@
     },
     {
       "path": "cooling/capacity.py",
-      "sha256": "f8b62c4630ae727940331ea2eba0e82372894e69e11abeb3f9e78dd5eb1cd47e"
+      "sha256": "40f81c75ddab030dc0751d425bb82e796cb71711531c97d9453aaf69757442a3"
     },
     {
       "path": "REFERENCES.md",
@@ -714,7 +714,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "e48ab65b98886077668a4549a18cbdacc5a0aba1e5d48a3b4cf75872a8f411ab"
+      "sha256": "dda0b93b198cf63fe2c5e8ee3006cb4800fd4fd3df81981cc8756b784606258c"
     }
   ]
 }
