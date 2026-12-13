@@ -41,6 +41,22 @@ class TestCli(unittest.TestCase):
         code, out = run("gate", "--density", "250")
         self.assertEqual(code, 1)
 
+    def test_capacity_rejects_nonfinite_input_before_printing(self):
+        for arg in ("--pue-from", "--pue-to", "--feed-mw"):
+            for value in ("inf", "nan"):
+                with self.subTest(arg=arg, value=value):
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        code, out = run("capacity", "--pue-from", "1.5",
+                                        "--pue-to", "1.2", arg, value)
+                    self.assertEqual(code, 2)
+                    self.assertIn("finite", err.getvalue())
+                    self.assertEqual(out, "")
+        code, out = run("capacity", "--pue-from", "1.5", "--pue-to", "1.2")
+        self.assertEqual(code, 0)
+        self.assertIn("+1.67 MW", out)
+        self.assertIn("SIMULATED", out)
+
     def test_capacity_prints_freed_mw(self):
         code, out = run("capacity", "--feed-mw", "10",
                         "--pue-from", "1.5", "--pue-to", "1.2")

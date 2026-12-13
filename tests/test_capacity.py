@@ -26,6 +26,27 @@ class TestFreedCapacity(unittest.TestCase):
     def test_worse_pue_frees_negative(self):
         self.assertLess(capacity.freed_mw(10.0, 1.2, 1.5), 0.0)
 
+    def test_capacity_inputs_do_not_coerce_bad_numbers(self):
+        for x in (True, False, float("inf"), -float("inf"), float("nan"),
+                  "1.2", None, 10**400):
+            with self.subTest(value=x):
+                with self.assertRaisesRegex(ValueError, "PUE"):
+                    capacity.freed_mw(10.0, x, 1.2)
+                with self.assertRaisesRegex(ValueError, "PUE"):
+                    capacity.freed_mw(10.0, 1.5, x)
+                with self.assertRaisesRegex(ValueError, "feed"):
+                    capacity.it_mw(x, 1.5)
+                with self.assertRaisesRegex(ValueError, "megawatts"):
+                    capacity.h100_equivalents(x)
+        self.assertEqual(capacity.h100_equivalents(0), 0)
+        self.assertEqual(capacity.it_mw(10, 1), 10)
+
+    def test_capacity_overflow_refused(self):
+        with self.assertRaisesRegex(ValueError, "finite"):
+            capacity.h100_equivalents(1e308)
+        with self.assertRaisesRegex(ValueError, "finite"):
+            capacity.retrofit_cost_usd(1e308, 1.2, ladder.rung("direct-to-chip"))
+
     def test_invalid_inputs_rejected(self):
         with self.assertRaises(ValueError):
             capacity.it_mw(0.0, 1.5)

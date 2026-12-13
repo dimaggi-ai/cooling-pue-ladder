@@ -5,6 +5,7 @@ capacity behind an interconnection that already exists. This arithmetic does
 not establish retrofit lead time, permitting, or data-center load connection time.
 """
 
+from ._numeric import finite_number
 from .ladder import Rung, pue
 
 # DGX H100 system: 8 GPUs, 10.2 kW maximum spec draw [11]. Used only to
@@ -20,10 +21,8 @@ NEW_BUILD_USD_PER_MW = 10_000_000.0
 
 def it_mw(feed_mw: float, pue_value: float) -> float:
     """IT megawatts deliverable from a utility feed at a given PUE."""
-    if feed_mw <= 0:
-        raise ValueError("feed must be > 0")
-    if pue_value < 1.0:
-        raise ValueError("PUE cannot be below 1.0")
+    finite_number(feed_mw, "feed", positive=True)
+    finite_number(pue_value, "PUE", minimum=1.0)
     return feed_mw / pue_value
 
 
@@ -34,14 +33,15 @@ def freed_mw(feed_mw: float, pue_from: float, pue_to: float) -> float:
 
 def h100_equivalents(mw: float) -> int:
     """Freed IT megawatts expressed as DGX-H100-node GPU counts [11]."""
-    if mw < 0:
-        raise ValueError("megawatts must be >= 0")
-    return int(mw * 1000.0 / H100_NODE_KW) * GPUS_PER_NODE
+    finite_number(mw, "megawatts", minimum=0.0)
+    node_count = finite_number(mw * 1000.0 / H100_NODE_KW, "node equivalent")
+    return int(node_count) * GPUS_PER_NODE
 
 
 def retrofit_cost_usd(feed_mw: float, pue_to: float, to: Rung) -> float:
     """Capex to move a site onto rung `to`, charged per IT kW cooled there."""
-    return to.retrofit_usd_per_kw * it_mw(feed_mw, pue_to) * 1000.0
+    cost = to.retrofit_usd_per_kw * it_mw(feed_mw, pue_to) * 1000.0
+    return finite_number(cost, "retrofit cost", minimum=0.0)
 
 
 def cost_per_freed_mw(feed_mw: float, pue_from: float, to: Rung,
@@ -60,4 +60,4 @@ def cost_per_freed_mw(feed_mw: float, pue_from: float, to: Rung,
             f"moving from PUE {pue_from} to {to.name} "
             f"(PUE {pue_to:.3f}) frees no capacity")
     cost = retrofit_cost_usd(feed_mw, pue_to, to)
-    return mw, cost, cost / mw
+    return mw, cost, finite_number(cost / mw, "cost per freed MW")
