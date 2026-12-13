@@ -59,7 +59,7 @@ def _cmd_capacity(args):
     print(f"feed {args.feed_mw:.1f} MW: PUE {args.pue_from} -> "
           f"{args.pue_to} frees {freed:+.2f} MW of IT "
           f"(~{gpus:,} H100s' worth [11])")
-    print("Derived IT-power headroom only; deployment and interconnection lead times are not modeled.")
+    print("SIMULATED IT-power headroom only. Fabric, deployment and interconnection lead times are outside the model.")
 
 
 def _cmd_fleet(args):
