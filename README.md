@@ -48,6 +48,24 @@ all claims trace to [REFERENCES.md](REFERENCES.md).*
 
 ![Capacity freed by PUE](figures/capacity.png)
 
+**SIMULATED · capacity inputs (2026-12-13).** For site planners, the
+`capacity` command expresses a change in IT power as whole-node
+equivalents. It does not qualify a scale-up domain, network or checkpoint
+path. Supply PUE values of at least 1 and a **positive feed up to
+1,000 MW**. The upper limit follows the existing `reference feed`
+scenario bounds in [evidence.json](evidence.json). It defines the scope
+of this comparison. A larger physical site needs its own assumptions.
+Because IT power cannot exceed this feed, the same ceiling applies when
+directly converting freed MW to node equivalents. Zero freed MW is valid.
+
+The API checks numerical validity separately from scenario scope. The CLI
+exits 2 before printing capacity for non-finite inputs, arithmetic overflow
+or feeds outside that range, including finite inputs like `1e306` MW.
+The Python API also rejects booleans
+and numeric strings. From a clone run
+`python3 -m cooling.cli capacity --pue-from 1.5 --pue-to 1.2` and
+`python3 -m unittest discover -s tests -p test_capacity.py`.
+
 ## The plateau is two fleets
 
 ![Survey vs energy-weighted PUE](figures/two_fleets.png)

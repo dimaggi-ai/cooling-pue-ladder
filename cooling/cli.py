@@ -59,7 +59,7 @@ def _cmd_capacity(args):
     print(f"feed {args.feed_mw:.1f} MW: PUE {args.pue_from} -> "
           f"{args.pue_to} frees {freed:+.2f} MW of IT "
           f"(~{gpus:,} H100s' worth [11])")
-    print("Derived IT-power headroom only; deployment and interconnection lead times are not modeled.")
+    print("SIMULATED IT-power headroom only. Fabric, deployment and interconnection lead times are outside the model.")
 
 
 def _cmd_fleet(args):
@@ -150,7 +150,8 @@ def main(argv=None):
     g.add_argument("--rung", choices=[r.name for r in ladder.RUNGS])
 
     c = sub.add_parser("capacity")
-    c.add_argument("--feed-mw", type=float, default=10.0)
+    c.add_argument("--feed-mw", type=float, default=10.0,
+                   help=f"reference site feed in MW (0 < feed <= {capacity.MAX_REFERENCE_FEED_MW})")
     c.add_argument("--pue-from", type=float, required=True)
     c.add_argument("--pue-to", type=float, required=True)
 

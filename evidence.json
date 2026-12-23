@@ -19,7 +19,7 @@
     "cooling/capacity.py": {
       "source_type": "model-assumption",
       "location": "cooling/capacity.py",
-      "version_date": "2026-09-10 closure working tree; SHA-256 bound below",
+      "version_date": "2026-09-10 closure working tree; SHA-256 bound below | 2026-12-13 refused nonfinite power and PUE values and overflowing conversions. Validated the original headroom and retrofit baselines.",
       "license_or_reuse": "Repository-authored analysis; third-party facts referenced, no new external raw data redistributed",
       "scope": "Local authoritative definition or claim. External provenance retained in SOURCES/REFERENCES and inline citations; scenario choices are not empirical measurements."
     },
@@ -33,7 +33,7 @@
     "README.md": {
       "source_type": "model-assumption",
       "location": "README.md",
-      "version_date": "2026-09-19 admission boundary correction; finite model outputs matched the previous pin",
+      "version_date": "2026-09-19 admission boundary correction; finite model outputs matched the previous pin | 2026-12-13 documented finite headroom inputs and simulation boundaries. Published figures unchanged.",
       "license_or_reuse": "Repository-authored analysis; third-party facts referenced, no new external raw data redistributed",
       "scope": "Local authoritative definition or claim. External provenance retained in SOURCES/REFERENCES and inline citations; scenario choices are not empirical measurements."
     }
@@ -706,7 +706,7 @@
     },
     {
       "path": "cooling/capacity.py",
-      "sha256": "628cbbdbf0dee23399c2d8f59d1fdf339da21c32f3b3bf28e24a889946742430"
+      "sha256": "40f81c75ddab030dc0751d425bb82e796cb71711531c97d9453aaf69757442a3"
     },
     {
       "path": "REFERENCES.md",
@@ -714,7 +714,7 @@
     },
     {
       "path": "README.md",
-      "sha256": "e895ed9061340862332e3eb09fc8286fe148d1e66b4e3dc8e457583f2f71cccd"
+      "sha256": "dda0b93b198cf63fe2c5e8ee3006cb4800fd4fd3df81981cc8756b784606258c"
     }
   ]
 }
