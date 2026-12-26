@@ -186,6 +186,10 @@ class CoherentThermalCluster:
     scale_up_domain_size: Optional[int] = None
     hottest_rack_it_kw: Optional[float] = None
     upstream_fabric_qualification: Optional[UpstreamFabricQualification] = None
+    site_id: Optional[str] = None
+    workload_id: Optional[str] = None
+    min_scale_out_bw_gbps_per_accel: Optional[float] = None
+    min_storage_checkpoint_bw_gbps: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -212,6 +216,19 @@ class ThermalGoodputResult:
     coherent_cluster_admitted: bool
     fabric_qualification_status: str
     upstream_qualification_id: Optional[str]
+    requested_site_id: Optional[str]
+    requested_workload_id: Optional[str]
+    requested_scale_up_domain_size: Optional[int]
+    requested_min_scale_out_bw_gbps_per_accel: Optional[float]
+    requested_min_storage_checkpoint_bw_gbps: Optional[float]
+    qualified_site_id: Optional[str]
+    qualified_fabric_id: Optional[str]
+    qualified_workload_id: Optional[str]
+    qualified_scale_up_domain_size: Optional[int]
+    qualified_scale_out_bw_gbps_per_accel: Optional[float]
+    qualified_storage_checkpoint_bw_gbps: Optional[float]
+    upstream_qualified_as_of: Optional[str]
+    upstream_qualification_evidence_class: Optional[str]
     refusal_reason: Optional[str]
     coherent_refusal_reason: Optional[str]
     tier_as_of: str
@@ -254,6 +271,19 @@ class ThermalGoodputResult:
             "coherent_cluster_admitted": self.coherent_cluster_admitted,
             "fabric_qualification_status": self.fabric_qualification_status,
             "upstream_qualification_id": self.upstream_qualification_id,
+            "requested_site_id": self.requested_site_id,
+            "requested_workload_id": self.requested_workload_id,
+            "requested_scale_up_domain_size": self.requested_scale_up_domain_size,
+            "requested_min_scale_out_bw_gbps_per_accel": self.requested_min_scale_out_bw_gbps_per_accel,
+            "requested_min_storage_checkpoint_bw_gbps": self.requested_min_storage_checkpoint_bw_gbps,
+            "qualified_site_id": self.qualified_site_id,
+            "qualified_fabric_id": self.qualified_fabric_id,
+            "qualified_workload_id": self.qualified_workload_id,
+            "qualified_scale_up_domain_size": self.qualified_scale_up_domain_size,
+            "qualified_scale_out_bw_gbps_per_accel": self.qualified_scale_out_bw_gbps_per_accel,
+            "qualified_storage_checkpoint_bw_gbps": self.qualified_storage_checkpoint_bw_gbps,
+            "upstream_qualified_as_of": self.upstream_qualified_as_of,
+            "upstream_qualification_evidence_class": self.upstream_qualification_evidence_class,
             "refusal_reason": self.refusal_reason,
             "coherent_refusal_reason": self.coherent_refusal_reason,
         }
@@ -262,8 +292,13 @@ class ThermalGoodputResult:
 def _validate_upstream_qualification(
     qual: UpstreamFabricQualification,
     *,
+    cluster_site_id: Optional[str],
     cluster_fabric_id: str,
-    effective_scale_up_domain_size: int,
+    cluster_workload_id: Optional[str],
+    cluster_scale_up_domain_size: Optional[int],
+    cluster_min_scale_out_bw_gbps_per_accel: Optional[float],
+    cluster_min_storage_checkpoint_bw_gbps: Optional[float],
+    cluster_date: datetime.date,
     ref_date: datetime.date,
 ) -> None:
     if not isinstance(qual, UpstreamFabricQualification):
@@ -274,40 +309,82 @@ def _validate_upstream_qualification(
     _require_nonempty_str("upstream_fabric_qualification.site_id", qual.site_id)
     _require_nonempty_str("upstream_fabric_qualification.fabric_id", qual.fabric_id)
     _require_nonempty_str("upstream_fabric_qualification.workload_id", qual.workload_id)
+    if cluster_site_id is None:
+        raise ValueError(
+            "Refused: upstream fabric binding requires explicit cluster site_id"
+        )
+    if cluster_workload_id is None:
+        raise ValueError(
+            "Refused: upstream fabric binding requires explicit cluster workload_id"
+        )
+    if cluster_scale_up_domain_size is None:
+        raise ValueError(
+            "Refused: upstream fabric binding requires explicit cluster scale_up_domain_size"
+        )
+    if cluster_min_scale_out_bw_gbps_per_accel is None:
+        raise ValueError(
+            "Refused: upstream fabric binding requires explicit cluster min_scale_out_bw_gbps_per_accel"
+        )
+    if cluster_min_storage_checkpoint_bw_gbps is None:
+        raise ValueError(
+            "Refused: upstream fabric binding requires explicit cluster min_storage_checkpoint_bw_gbps"
+        )
+    if qual.site_id != cluster_site_id:
+        raise ValueError(
+            f"Refused: upstream qualification site_id ({qual.site_id!r}) "
+            f"does not match cluster site_id ({cluster_site_id!r})"
+        )
     if qual.fabric_id != cluster_fabric_id:
         raise ValueError(
             f"Refused: upstream qualification fabric_id ({qual.fabric_id!r}) "
             f"does not match cluster fabric_id ({cluster_fabric_id!r})"
+        )
+    if qual.workload_id != cluster_workload_id:
+        raise ValueError(
+            f"Refused: upstream qualification workload_id ({qual.workload_id!r}) "
+            f"does not match cluster workload_id ({cluster_workload_id!r})"
         )
     q_scale_up = _require_positive_int(
         "upstream_fabric_qualification.scale_up_domain_size",
         qual.scale_up_domain_size,
         maximum=MAX_ACCELERATORS_PER_FABRIC,
     )
-    if q_scale_up != effective_scale_up_domain_size:
+    if q_scale_up != cluster_scale_up_domain_size:
         raise ValueError(
             f"Refused: upstream qualification scale_up_domain_size ({q_scale_up}) "
-            f"does not match cluster scale_up_domain_size ({effective_scale_up_domain_size})"
+            f"does not match cluster scale_up_domain_size ({cluster_scale_up_domain_size})"
         )
-    _bounded_float(
+    q_scale_out_bw = _bounded_float(
         "upstream_fabric_qualification.scale_out_bw_gbps_per_accel",
         qual.scale_out_bw_gbps_per_accel,
         minimum=0.0,
         maximum=MAX_BANDWIDTH_GBPS,
         strict_min=True,
     )
-    _bounded_float(
+    if q_scale_out_bw < cluster_min_scale_out_bw_gbps_per_accel:
+        raise ValueError(
+            f"Refused: upstream qualification scale_out_bw_gbps_per_accel ({q_scale_out_bw}) "
+            f"is below cluster min_scale_out_bw_gbps_per_accel ({cluster_min_scale_out_bw_gbps_per_accel})"
+        )
+    q_storage_bw = _bounded_float(
         "upstream_fabric_qualification.storage_checkpoint_bw_gbps",
         qual.storage_checkpoint_bw_gbps,
         minimum=0.0,
         maximum=MAX_BANDWIDTH_GBPS,
         strict_min=True,
     )
-    qual_date = _parse_iso_date(qual.qualified_as_of, "upstream_fabric_qualification.qualified_as_of")
-    if qual_date > ref_date:
+    if q_storage_bw < cluster_min_storage_checkpoint_bw_gbps:
         raise ValueError(
-            f"upstream_fabric_qualification.qualified_as_of ({qual.qualified_as_of}) "
-            f"cannot be newer than reference_date ({ref_date.isoformat()})"
+            f"Refused: upstream qualification storage_checkpoint_bw_gbps ({q_storage_bw}) "
+            f"is below cluster min_storage_checkpoint_bw_gbps ({cluster_min_storage_checkpoint_bw_gbps})"
+        )
+    qual_date = _parse_iso_date(qual.qualified_as_of, "upstream_fabric_qualification.qualified_as_of")
+    cutoff_date = min(cluster_date, ref_date)
+    if qual_date > cutoff_date:
+        raise ValueError(
+            f"Refused: upstream_fabric_qualification.qualified_as_of ({qual.qualified_as_of}) "
+            f"cannot be newer than evaluation cutoff ({cutoff_date.isoformat()}; "
+            f"cluster_as_of={cluster_date.isoformat()}, reference_date={ref_date.isoformat()})"
         )
     if qual.evidence_class not in {"SIMULATED", "MEASURED"}:
         raise ValueError(
@@ -352,14 +429,16 @@ def validate_thermal_cluster(
         "accelerators_per_rack", cluster.accelerators_per_rack, maximum=MAX_ACCELERATORS_PER_FABRIC
     )
 
+    explicit_scale_up_domain: Optional[int] = None
     if cluster.scale_up_domain_size is None:
         scale_up_domain = acc_per_rack
     else:
-        scale_up_domain = _require_positive_int(
+        explicit_scale_up_domain = _require_positive_int(
             "scale_up_domain_size",
             cluster.scale_up_domain_size,
             maximum=MAX_ACCELERATORS_PER_FABRIC,
         )
+        scale_up_domain = explicit_scale_up_domain
 
     if scale_up_domain > max_per_fabric:
         raise ValueError(
@@ -389,11 +468,41 @@ def validate_thermal_cluster(
         maximum=MAX_SCALE_OUT_OVERSUBSCRIPTION,
     )
 
+    cluster_site_id: Optional[str] = None
+    if cluster.site_id is not None:
+        cluster_site_id = _require_nonempty_str("site_id", cluster.site_id)
+    cluster_workload_id: Optional[str] = None
+    if cluster.workload_id is not None:
+        cluster_workload_id = _require_nonempty_str("workload_id", cluster.workload_id)
+    cluster_min_scale_out_bw: Optional[float] = None
+    if cluster.min_scale_out_bw_gbps_per_accel is not None:
+        cluster_min_scale_out_bw = _bounded_float(
+            "min_scale_out_bw_gbps_per_accel",
+            cluster.min_scale_out_bw_gbps_per_accel,
+            minimum=0.0,
+            maximum=MAX_BANDWIDTH_GBPS,
+            strict_min=True,
+        )
+    cluster_min_storage_bw: Optional[float] = None
+    if cluster.min_storage_checkpoint_bw_gbps is not None:
+        cluster_min_storage_bw = _bounded_float(
+            "min_storage_checkpoint_bw_gbps",
+            cluster.min_storage_checkpoint_bw_gbps,
+            minimum=0.0,
+            maximum=MAX_BANDWIDTH_GBPS,
+            strict_min=True,
+        )
+
     if cluster.upstream_fabric_qualification is not None:
         _validate_upstream_qualification(
             cluster.upstream_fabric_qualification,
+            cluster_site_id=cluster_site_id,
             cluster_fabric_id=cluster.fabric_id,
-            effective_scale_up_domain_size=scale_up_domain,
+            cluster_workload_id=cluster_workload_id,
+            cluster_scale_up_domain_size=explicit_scale_up_domain,
+            cluster_min_scale_out_bw_gbps_per_accel=cluster_min_scale_out_bw,
+            cluster_min_storage_checkpoint_bw_gbps=cluster_min_storage_bw,
+            cluster_date=cluster_date,
             ref_date=ref_date,
         )
 
@@ -546,14 +655,41 @@ def evaluate_thermal_goodput(
         thermal_admitted = False
         refusal = f"goodput_below_floor:{collective_goodput:.3f}<{floor:.3f}"
 
-    if cluster.upstream_fabric_qualification is not None:
+    qual = cluster.upstream_fabric_qualification
+    req_min_scale_out_bw = (
+        float(cluster.min_scale_out_bw_gbps_per_accel)
+        if cluster.min_scale_out_bw_gbps_per_accel is not None
+        else None
+    )
+    req_min_storage_bw = (
+        float(cluster.min_storage_checkpoint_bw_gbps)
+        if cluster.min_storage_checkpoint_bw_gbps is not None
+        else None
+    )
+    if qual is not None:
         fabric_status = FABRIC_STATUS_UPSTREAM_BOUND
-        upstream_qual_id: Optional[str] = cluster.upstream_fabric_qualification.qualification_id
+        upstream_qual_id: Optional[str] = qual.qualification_id
+        qualified_site_id: Optional[str] = qual.site_id
+        qualified_fabric_id: Optional[str] = qual.fabric_id
+        qualified_workload_id: Optional[str] = qual.workload_id
+        qualified_scale_up_domain_size: Optional[int] = qual.scale_up_domain_size
+        qualified_scale_out_bw: Optional[float] = float(qual.scale_out_bw_gbps_per_accel)
+        qualified_storage_bw: Optional[float] = float(qual.storage_checkpoint_bw_gbps)
+        upstream_qualified_as_of: Optional[str] = qual.qualified_as_of
+        upstream_qual_evidence_class: Optional[str] = qual.evidence_class
         coherent_admitted = thermal_admitted
         coherent_refusal = refusal
     else:
         fabric_status = FABRIC_STATUS_THERMAL_ONLY
         upstream_qual_id = None
+        qualified_site_id = None
+        qualified_fabric_id = None
+        qualified_workload_id = None
+        qualified_scale_up_domain_size = None
+        qualified_scale_out_bw = None
+        qualified_storage_bw = None
+        upstream_qualified_as_of = None
+        upstream_qual_evidence_class = None
         coherent_admitted = False
         coherent_refusal = (
             refusal
@@ -584,6 +720,19 @@ def evaluate_thermal_goodput(
         coherent_cluster_admitted=coherent_admitted,
         fabric_qualification_status=fabric_status,
         upstream_qualification_id=upstream_qual_id,
+        requested_site_id=cluster.site_id,
+        requested_workload_id=cluster.workload_id,
+        requested_scale_up_domain_size=cluster.scale_up_domain_size,
+        requested_min_scale_out_bw_gbps_per_accel=req_min_scale_out_bw,
+        requested_min_storage_checkpoint_bw_gbps=req_min_storage_bw,
+        qualified_site_id=qualified_site_id,
+        qualified_fabric_id=qualified_fabric_id,
+        qualified_workload_id=qualified_workload_id,
+        qualified_scale_up_domain_size=qualified_scale_up_domain_size,
+        qualified_scale_out_bw_gbps_per_accel=qualified_scale_out_bw,
+        qualified_storage_checkpoint_bw_gbps=qualified_storage_bw,
+        upstream_qualified_as_of=upstream_qualified_as_of,
+        upstream_qualification_evidence_class=upstream_qual_evidence_class,
         refusal_reason=refusal,
         coherent_refusal_reason=coherent_refusal,
         tier_as_of=tier.as_of,

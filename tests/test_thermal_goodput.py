@@ -54,6 +54,19 @@ def _sample_upstream_qual(**overrides) -> UpstreamFabricQualification:
     return UpstreamFabricQualification(**base)
 
 
+def _sample_bound_cluster(**overrides) -> CoherentThermalCluster:
+    base = dict(
+        site_id="site-a",
+        workload_id="llm-pretrain-dense-70b",
+        scale_up_domain_size=72,
+        min_scale_out_bw_gbps_per_accel=350.0,
+        min_storage_checkpoint_bw_gbps=10000.0,
+        upstream_fabric_qualification=_sample_upstream_qual(),
+    )
+    base.update(overrides)
+    return _sample_cluster(**base)
+
+
 class TestThermalGoodput(unittest.TestCase):
     def test_refuses_multi_site_over_ceiling_future_date_and_nan(self) -> None:
         with self.assertRaises(ValueError):
@@ -142,7 +155,7 @@ class TestThermalGoodput(unittest.TestCase):
 
     def test_as_th_1_separates_thermal_fit_from_coherent_fabric_admission(self) -> None:
         # Without upstream fabric qualification, thermal_admitted can be True,
-        # but coherent_cluster_admitted MUST stay False.
+        # but coherent_cluster_admitted MUST stay False (bare thermal-only caller).
         r_thermal_only = evaluate_thermal_goodput(_sample_cluster(), "dtc_liquid", reference_date=REF_DATE)
         d_only = r_thermal_only.to_dict()
         self.assertTrue(r_thermal_only.thermal_admitted)
@@ -151,27 +164,186 @@ class TestThermalGoodput(unittest.TestCase):
         self.assertIsNone(r_thermal_only.upstream_qualification_id)
         self.assertNotIn("admitted", d_only)
         self.assertIn("upstream_fabric_qualification_required", r_thermal_only.coherent_refusal_reason or "")
+        for field_name in (
+            "requested_site_id",
+            "requested_workload_id",
+            "requested_scale_up_domain_size",
+            "requested_min_scale_out_bw_gbps_per_accel",
+            "requested_min_storage_checkpoint_bw_gbps",
+            "qualified_site_id",
+            "qualified_fabric_id",
+            "qualified_workload_id",
+            "qualified_scale_up_domain_size",
+            "qualified_scale_out_bw_gbps_per_accel",
+            "qualified_storage_checkpoint_bw_gbps",
+            "upstream_qualified_as_of",
+            "upstream_qualification_evidence_class",
+        ):
+            self.assertIsNone(d_only[field_name])
+        json.dumps(d_only, allow_nan=False)
 
-        # With matching upstream fabric qualification bound, coherent_cluster_admitted is True.
-        c_bound = _sample_cluster(upstream_fabric_qualification=_sample_upstream_qual())
+        # Thermal-only caller with explicit cluster expectations but missing proof stays refused
+        # for coherent admission while recording requested expectations and None qualified bounds.
+        c_req_no_proof = _sample_bound_cluster(upstream_fabric_qualification=None)
+        r_req_no_proof = evaluate_thermal_goodput(c_req_no_proof, "dtc_liquid", reference_date=REF_DATE)
+        d_req_no_proof = r_req_no_proof.to_dict()
+        self.assertTrue(r_req_no_proof.thermal_admitted)
+        self.assertFalse(r_req_no_proof.coherent_cluster_admitted)
+        self.assertEqual(r_req_no_proof.fabric_qualification_status, FABRIC_STATUS_THERMAL_ONLY)
+        self.assertEqual(d_req_no_proof["requested_site_id"], "site-a")
+        self.assertEqual(d_req_no_proof["requested_workload_id"], "llm-pretrain-dense-70b")
+        self.assertEqual(d_req_no_proof["requested_scale_up_domain_size"], 72)
+        self.assertEqual(d_req_no_proof["requested_min_scale_out_bw_gbps_per_accel"], 350.0)
+        self.assertEqual(d_req_no_proof["requested_min_storage_checkpoint_bw_gbps"], 10000.0)
+        self.assertIsNone(d_req_no_proof["qualified_site_id"])
+        self.assertIsNone(d_req_no_proof["upstream_qualified_as_of"])
+        self.assertIsNone(d_req_no_proof["upstream_qualification_evidence_class"])
+        json.dumps(d_req_no_proof, allow_nan=False)
+
+        # With independent cluster expectations and matching upstream proof, coherent_cluster_admitted is True
+        # and requested vs qualified audit fields are serialized in strict JSON.
+        c_bound = _sample_bound_cluster()
         r_bound = evaluate_thermal_goodput(c_bound, "dtc_liquid", reference_date=REF_DATE)
+        d_bound = r_bound.to_dict()
         self.assertTrue(r_bound.thermal_admitted)
         self.assertTrue(r_bound.coherent_cluster_admitted)
         self.assertEqual(r_bound.fabric_qualification_status, FABRIC_STATUS_UPSTREAM_BOUND)
         self.assertEqual(r_bound.upstream_qualification_id, "fab-qual-site-a-001")
         self.assertIsNone(r_bound.coherent_refusal_reason)
+        self.assertEqual(d_bound["requested_site_id"], "site-a")
+        self.assertEqual(d_bound["qualified_site_id"], "site-a")
+        self.assertEqual(d_bound["fabric_id"], "site-a-nvl72-fabric-1")
+        self.assertEqual(d_bound["qualified_fabric_id"], "site-a-nvl72-fabric-1")
+        self.assertEqual(d_bound["requested_workload_id"], "llm-pretrain-dense-70b")
+        self.assertEqual(d_bound["qualified_workload_id"], "llm-pretrain-dense-70b")
+        self.assertEqual(d_bound["requested_scale_up_domain_size"], 72)
+        self.assertEqual(d_bound["qualified_scale_up_domain_size"], 72)
+        self.assertEqual(d_bound["requested_min_scale_out_bw_gbps_per_accel"], 350.0)
+        self.assertEqual(d_bound["qualified_scale_out_bw_gbps_per_accel"], 400.0)
+        self.assertEqual(d_bound["requested_min_storage_checkpoint_bw_gbps"], 10000.0)
+        self.assertEqual(d_bound["qualified_storage_checkpoint_bw_gbps"], 12000.0)
+        self.assertEqual(d_bound["upstream_qualified_as_of"], "2026-06-01")
+        self.assertEqual(d_bound["upstream_qualification_evidence_class"], "SIMULATED")
+        self.assertEqual(d_bound["evidence_class"], "SIMULATED")
+        json.dumps(d_bound, allow_nan=False)
 
         # Mismatched fabric_id or scale_up_domain_size fails closed.
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "fabric_id"):
             validate_thermal_cluster(
-                _sample_cluster(upstream_fabric_qualification=_sample_upstream_qual(fabric_id="other-fabric")),
+                _sample_bound_cluster(upstream_fabric_qualification=_sample_upstream_qual(fabric_id="other-fabric")),
                 REF_DATE,
             )
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "scale_up_domain_size"):
             validate_thermal_cluster(
-                _sample_cluster(upstream_fabric_qualification=_sample_upstream_qual(scale_up_domain_size=144)),
+                _sample_bound_cluster(upstream_fabric_qualification=_sample_upstream_qual(scale_up_domain_size=144)),
                 REF_DATE,
             )
+
+    def test_as_th_1_requires_independent_cluster_expectations_and_rejects_mismatches_and_undersized_proof(
+        self,
+    ) -> None:
+        # Bare cluster cannot default missing expectations from the upstream proof or accelerators_per_rack.
+        with self.assertRaises(ValueError):
+            evaluate_thermal_goodput(
+                _sample_cluster(upstream_fabric_qualification=_sample_upstream_qual()),
+                "dtc_liquid",
+                reference_date=REF_DATE,
+            )
+
+        for missing_field in (
+            "site_id",
+            "workload_id",
+            "scale_up_domain_size",
+            "min_scale_out_bw_gbps_per_accel",
+            "min_storage_checkpoint_bw_gbps",
+        ):
+            with self.subTest(missing_cluster_field=missing_field):
+                with self.assertRaisesRegex(ValueError, missing_field):
+                    validate_thermal_cluster(
+                        _sample_bound_cluster(**{missing_field: None}),
+                        REF_DATE,
+                    )
+
+        # Invalid optional cluster requirements fail closed even without an upstream proof.
+        for bad_req in (
+            {"site_id": ""},
+            {"site_id": "   "},
+            {"workload_id": ""},
+            {"min_scale_out_bw_gbps_per_accel": 0.0},
+            {"min_scale_out_bw_gbps_per_accel": -1.0},
+            {"min_scale_out_bw_gbps_per_accel": True},
+            {"min_scale_out_bw_gbps_per_accel": math.nan},
+            {"min_storage_checkpoint_bw_gbps": 0.0},
+            {"min_storage_checkpoint_bw_gbps": math.inf},
+        ):
+            with self.subTest(bad_cluster_req=bad_req):
+                with self.assertRaises(ValueError):
+                    validate_thermal_cluster(_sample_cluster(**bad_req), REF_DATE)
+
+        # Targeted mismatches and undersized proofs fail closed.
+        for field_pattern, qual_override in (
+            ("site_id", {"site_id": "site-b"}),
+            ("fabric_id", {"fabric_id": "other-fabric"}),
+            ("workload_id", {"workload_id": "other-workload"}),
+            ("scale_up_domain_size", {"scale_up_domain_size": 36}),
+            ("scale_up_domain_size", {"scale_up_domain_size": 144}),
+            ("scale_out_bw_gbps_per_accel", {"scale_out_bw_gbps_per_accel": 1e-9}),
+            ("scale_out_bw_gbps_per_accel", {"scale_out_bw_gbps_per_accel": 349.999}),
+            ("storage_checkpoint_bw_gbps", {"storage_checkpoint_bw_gbps": 1e-9}),
+            ("storage_checkpoint_bw_gbps", {"storage_checkpoint_bw_gbps": 9999.999}),
+        ):
+            with self.subTest(qual_override=qual_override):
+                with self.assertRaisesRegex(ValueError, field_pattern):
+                    evaluate_thermal_goodput(
+                        _sample_bound_cluster(
+                            upstream_fabric_qualification=_sample_upstream_qual(**qual_override)
+                        ),
+                        "dtc_liquid",
+                        reference_date=REF_DATE,
+                    )
+
+        # Combined gap reproducer: wrong site/workload, 1e-9 bandwidths, and post-cluster proof date.
+        bogus_qual = _sample_upstream_qual(
+            site_id="wrong-site",
+            workload_id="wrong-workload",
+            scale_out_bw_gbps_per_accel=1e-9,
+            storage_checkpoint_bw_gbps=1e-9,
+            qualified_as_of="2026-12-25",
+        )
+        with self.assertRaises(ValueError):
+            evaluate_thermal_goodput(
+                _sample_cluster(upstream_fabric_qualification=bogus_qual),
+                "dtc_liquid",
+                reference_date=REF_DATE,
+            )
+        with self.assertRaises(ValueError):
+            evaluate_thermal_goodput(
+                _sample_bound_cluster(upstream_fabric_qualification=bogus_qual),
+                "dtc_liquid",
+                reference_date=REF_DATE,
+            )
+
+        # Exact equality on bandwidth floors, scale-up domain, and cutoff date is admitted.
+        exact_qual = _sample_upstream_qual(
+            scale_up_domain_size=72,
+            scale_out_bw_gbps_per_accel=350.0,
+            storage_checkpoint_bw_gbps=10000.0,
+            qualified_as_of="2026-06-01",
+        )
+        r_exact = evaluate_thermal_goodput(
+            _sample_bound_cluster(upstream_fabric_qualification=exact_qual),
+            "dtc_liquid",
+            reference_date=REF_DATE,
+        )
+        d_exact = r_exact.to_dict()
+        self.assertTrue(r_exact.thermal_admitted)
+        self.assertTrue(r_exact.coherent_cluster_admitted)
+        self.assertEqual(d_exact["requested_min_scale_out_bw_gbps_per_accel"], 350.0)
+        self.assertEqual(d_exact["qualified_scale_out_bw_gbps_per_accel"], 350.0)
+        self.assertEqual(d_exact["requested_min_storage_checkpoint_bw_gbps"], 10000.0)
+        self.assertEqual(d_exact["qualified_storage_checkpoint_bw_gbps"], 10000.0)
+        self.assertEqual(d_exact["upstream_qualified_as_of"], "2026-06-01")
+        json.dumps(d_exact, allow_nan=False)
 
     # --- AS-TH-2 regressions: CDU failover inapplicable on air & strict bool check ---
 
@@ -344,6 +516,69 @@ class TestThermalGoodput(unittest.TestCase):
         self.assertEqual(d_curr["reference_date"], "2026-12-26")
         self.assertEqual(d_curr["tier_source"], COOLING_TIERS["dtc_liquid"].source)
         self.assertEqual(d_curr["evidence_class"], "SIMULATED")
+
+    def test_as_th_5_upstream_proof_temporal_cutoff_enforced_even_in_retrospective_mode(self) -> None:
+        # Proof dated after cluster provenance_as_of (even before reference_date) MUST fail closed.
+        for future_proof_date in ("2026-06-02", "2026-12-25"):
+            c_post = _sample_bound_cluster(
+                provenance_as_of="2026-06-01",
+                upstream_fabric_qualification=_sample_upstream_qual(qualified_as_of=future_proof_date),
+            )
+            with self.subTest(qualified_as_of=future_proof_date):
+                with self.assertRaisesRegex(ValueError, "qualified_as_of"):
+                    validate_thermal_cluster(c_post, REF_DATE)
+                with self.assertRaisesRegex(ValueError, "qualified_as_of"):
+                    evaluate_thermal_goodput(c_post, "dtc_liquid", reference_date=REF_DATE)
+                with self.assertRaisesRegex(ValueError, "qualified_as_of"):
+                    rank_cooling_tiers(c_post, reference_date=REF_DATE)
+
+        # Proof newer than min(cluster_as_of, reference_date) MUST still fail closed in retrospective mode.
+        for ref_d, proof_date in (
+            (datetime.date(2025, 1, 1), "2025-01-02"),
+            (datetime.date(2025, 1, 1), "2026-06-01"),
+            (REF_DATE, "2025-01-02"),
+        ):
+            with self.subTest(reference_date=ref_d, qualified_as_of=proof_date):
+                c_retro_bad = _sample_bound_cluster(
+                    provenance_as_of="2025-01-01",
+                    upstream_fabric_qualification=_sample_upstream_qual(qualified_as_of=proof_date),
+                )
+                with self.assertRaisesRegex(ValueError, "qualified_as_of"):
+                    evaluate_thermal_goodput(
+                        c_retro_bad,
+                        "dtc_liquid",
+                        reference_date=ref_d,
+                        allow_retrospective_assumptions=True,
+                    )
+
+        # Retrospective cooling assumptions with proof dated on exact cutoff (2025-01-01) is admitted.
+        c_retro_ok = _sample_bound_cluster(
+            provenance_as_of="2025-01-01",
+            upstream_fabric_qualification=_sample_upstream_qual(qualified_as_of="2025-01-01"),
+        )
+        r_retro_ok = evaluate_thermal_goodput(
+            c_retro_ok,
+            "dtc_liquid",
+            reference_date=datetime.date(2025, 1, 1),
+            allow_retrospective_assumptions=True,
+        )
+        d_retro_ok = r_retro_ok.to_dict()
+        self.assertTrue(r_retro_ok.coherent_cluster_admitted)
+        self.assertTrue(r_retro_ok.retrospective_assumptions_used)
+        self.assertEqual(d_retro_ok["upstream_qualified_as_of"], "2025-01-01")
+        json.dumps(d_retro_ok, allow_nan=False)
+
+        # Proof dated earlier than cutoff is admitted.
+        r_earlier = evaluate_thermal_goodput(
+            _sample_bound_cluster(
+                provenance_as_of="2026-06-01",
+                upstream_fabric_qualification=_sample_upstream_qual(qualified_as_of="2026-05-31"),
+            ),
+            "dtc_liquid",
+            reference_date=REF_DATE,
+        )
+        self.assertTrue(r_earlier.coherent_cluster_admitted)
+        self.assertEqual(r_earlier.to_dict()["upstream_qualified_as_of"], "2026-05-31")
 
     # --- AS-TH-6 regressions: hot-rack subset vs homogeneous all-racks-hot ---
 
