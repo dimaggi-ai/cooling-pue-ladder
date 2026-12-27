@@ -8,6 +8,7 @@ import json
 import math
 import unittest
 
+from cooling import ladder
 from cooling.thermal_goodput import (
     COOLING_TIERS,
     FABRIC_STATUS_THERMAL_ONLY,
@@ -68,6 +69,181 @@ def _sample_bound_cluster(**overrides) -> CoherentThermalCluster:
 
 
 class TestThermalGoodput(unittest.TestCase):
+    def test_ladder_ceiling_even_for_one_hot_rack_and_valid_proof(self) -> None:
+        for tier, name, ceiling, baseline, rejected in (
+            ("air", "contained-air", 20.0, 1.0775, 30.0),
+            ("rdhx", "rear-door-hx", 50.0, 1.101, 60.0),
+            ("dtc_liquid", "direct-to-chip", 132.0, 1.0375, 170.0),
+            ("immersion", "immersion", 200.0, 1.025, 240.0),
+        ):
+            with self.subTest(tier=tier):
+                c = _sample_bound_cluster(rack_it_kw=ceiling / 2)
+                r = evaluate_thermal_goodput(c, tier, hottest_rack_it_kw=ceiling, reference_date=REF_DATE)
+                self.assertEqual((r.rung_name, r.climate, r.water_mode), (name, "temperate", "evaporative"))
+                self.assertEqual(r.nameplate_max_rack_kw, ceiling)
+                self.assertEqual(r.hard_cutoff_rack_kw, ceiling)
+                self.assertEqual(r.base_pue, ladder.pue(ladder.rung(name), "temperate", "evaporative"))
+                self.assertAlmostEqual(r.effective_pue, baseline)
+                self.assertAlmostEqual(r.total_facility_mw, 64 * (ceiling / 2) * baseline / 1000)
+                self.assertTrue(r.thermal_admitted)
+                self.assertTrue(r.coherent_cluster_admitted)
+                self.assertEqual(r.to_dict()["capacity_basis"], "qualified_simulation")
+                for overload in (
+                    dataclasses.replace(c, hottest_rack_it_kw=math.nextafter(ceiling, math.inf)),
+                    dataclasses.replace(c, rack_it_kw=rejected),
+                ):
+                    refused = evaluate_thermal_goodput(overload, tier, reference_date=REF_DATE)
+                    self.assertNotIn(ladder.rung(name), ladder.feasible_rungs(refused.hottest_rack_it_kw))
+                    self.assertFalse(refused.thermal_admitted)
+                    self.assertFalse(refused.coherent_cluster_admitted)
+                    self.assertIn("binding=ladder", refused.refusal_reason)
+                    self.assertEqual(refused.coherent_refusal_reason, refused.refusal_reason)
+                    self.assertEqual(refused.to_dict()["capacity_basis"], "diagnostic_only")
+
+    def test_heat_and_pump_derate_through_60c_and_enforce_lower_cutoff(self) -> None:
+        for tier, ceiling in (("air", 20), ("rdhx", 50), ("dtc_liquid", 132), ("immersion", 200)):
+            for pump in (False, True):
+                with self.subTest(tier=tier, pump=pump):
+                    applied = pump and tier != "air"
+                    options = dict(ambient_excursion_c=60.0, cdu_pump_failover=pump,
+                                   min_goodput_floor=0.5, reference_date=REF_DATE)
+                    r = evaluate_thermal_goodput(_sample_bound_cluster(rack_it_kw=ceiling / 2), tier, **options)
+                    derated = ceiling * (0.25 if applied else 0.28)
+                    self.assertEqual(r.cdu_failover_applied, applied)
+                    self.assertAlmostEqual(r.effective_pue, r.base_pue + 0.48 + (0.015 if applied else 0.0))
+                    self.assertAlmostEqual(r.effective_derated_max_rack_kw, derated)
+                    self.assertAlmostEqual(r.hard_cutoff_rack_kw, derated * 1.35)
+                    self.assertFalse(r.thermal_admitted)
+                    self.assertFalse(r.coherent_cluster_admitted)
+                    self.assertIn("binding=derated", r.refusal_reason)
+
+                    c = _sample_bound_cluster(rack_it_kw=ceiling / 4)
+                    cutoff = r.hard_cutoff_rack_kw
+                    at = evaluate_thermal_goodput(c, tier, hottest_rack_it_kw=cutoff, **options)
+                    above = evaluate_thermal_goodput(
+                        c, tier, hottest_rack_it_kw=math.nextafter(cutoff, math.inf), **options
+                    )
+                    self.assertTrue(at.coherent_cluster_admitted)
+                    self.assertLess(at.thermal_throttle_ratio, 1.0)
+                    self.assertGreater(above.collective_goodput_ratio, 0.5)
+                    self.assertFalse(above.coherent_cluster_admitted)
+                    self.assertIn("binding=derated", above.refusal_reason)
+
+    def test_goodput_slope_saturation_oversubscription_and_exact_floor(self) -> None:
+        c = _sample_bound_cluster(rack_it_kw=100, scale_out_oversubscription=2)
+        options = dict(ambient_excursion_c=15.0, hottest_rack_it_kw=120.0, reference_date=REF_DATE)
+        r = evaluate_thermal_goodput(c, "dtc_liquid", **options)
+        throttle = 1 / (1 + 1.15 * (120 - 108.24) / 108.24)
+        self.assertAlmostEqual(r.thermal_throttle_ratio, throttle)
+        self.assertAlmostEqual(r.collective_goodput_ratio, throttle * 0.90 / 1.12)
+        self.assertAlmostEqual(r.useful_accelerators, 4608 * throttle * 0.90 / 1.12)
+        self.assertAlmostEqual(r.useful_accelerators_per_facility_mw, r.useful_accelerators / (6.4 * 1.1575))
+        floor = r.collective_goodput_ratio
+        equal = evaluate_thermal_goodput(c, "dtc_liquid", min_goodput_floor=floor, **options)
+        self.assertTrue(equal.coherent_cluster_admitted)
+        raised = math.nextafter(floor, math.inf)
+        refused = evaluate_thermal_goodput(c, "dtc_liquid", min_goodput_floor=raised, **options)
+        self.assertFalse(refused.thermal_admitted)
+        self.assertFalse(refused.coherent_cluster_admitted)
+        self.assertEqual(refused.refusal_reason, f"goodput_below_floor:{floor}<{raised}")
+        extreme = evaluate_thermal_goodput(c, "dtc_liquid", hottest_rack_it_kw=1000, reference_date=REF_DATE)
+        self.assertEqual(extreme.thermal_throttle_ratio, 0.20)
+        self.assertFalse(extreme.thermal_admitted)
+
+    def test_replay_decision_from_json_alone_without_rounding(self) -> None:
+        for density in (176.147156, 176.147158):
+            c = _sample_bound_cluster(rack_it_kw=density, scale_out_oversubscription=1.23456789,
+                                      hottest_rack_it_kw=density + 1, max_proof_age_days=0)
+            result = evaluate_thermal_goodput(
+                c, "dtc_liquid", ambient_excursion_c=0.012345, cdu_pump_failover=True,
+                min_goodput_floor=0.65000001, reference_date=REF_DATE,
+                hottest_rack_it_kw=density + 0.5, allow_retrospective_assumptions=True,
+            )
+            d = json.loads(json.dumps(result.to_dict(), allow_nan=False))
+            self.assertEqual(d["rack_it_kw"], density)
+            self.assertEqual(d["hottest_rack_it_kw"], density + 1)
+            self.assertFalse(d["thermal_admitted"])
+            self.assertIn(f"hot_rack_kw={density + 1}>", d["refusal_reason"])
+            proof = UpstreamFabricQualification(
+                d["upstream_qualification_id"], d["qualified_site_id"], d["qualified_fabric_id"],
+                d["qualified_workload_id"], d["qualified_scale_up_domain_size"],
+                d["qualified_scale_out_bw_gbps_per_accel"], d["qualified_storage_checkpoint_bw_gbps"],
+                d["upstream_qualified_as_of"], d["upstream_qualification_evidence_class"],
+            )
+            restored = CoherentThermalCluster(
+                d["fabric_id"], d["single_coherent_site"], d["accelerators"], d["max_accelerators_per_fabric"],
+                d["accelerators_per_rack"], d["rack_it_kw"], d["scale_out_oversubscription"],
+                d["cluster_as_of"], tuple(d["failure_domains"]), d["requested_scale_up_domain_size"],
+                d["cluster_hottest_rack_it_kw"], proof, d["requested_site_id"], d["requested_workload_id"],
+                d["requested_min_scale_out_bw_gbps_per_accel"], d["requested_min_storage_checkpoint_bw_gbps"],
+                d["max_proof_age_days"],
+            )
+            self.assertEqual(restored, c)
+            rerun = evaluate_thermal_goodput(
+                restored, d["tier_id"], d["ambient_excursion_c"], d["cdu_pump_failover"],
+                d["min_goodput_floor"], datetime.date.fromisoformat(d["reference_date"]),
+                hottest_rack_it_kw=d["scenario_hottest_rack_it_kw"],
+                allow_retrospective_assumptions=d["allow_retrospective_assumptions"],
+            )
+            self.assertEqual(rerun.to_dict(), d)
+
+    def test_bad_proof_labels_invisible_names_and_impossible_domain(self) -> None:
+        for invalid in (
+            _sample_bound_cluster(upstream_fabric_qualification=_sample_upstream_qual(evidence_class=[])),
+            _sample_bound_cluster(upstream_fabric_qualification=_sample_upstream_qual(evidence_class={})),
+            _sample_bound_cluster(failure_domains=("\u200b",)),
+            _sample_bound_cluster(upstream_fabric_qualification=_sample_upstream_qual(qualification_id="\u200b")),
+            _sample_bound_cluster(accelerators=1, scale_up_domain_size=16384,
+                                  upstream_fabric_qualification=_sample_upstream_qual(scale_up_domain_size=16384)),
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    evaluate_thermal_goodput(invalid, "dtc_liquid", reference_date=REF_DATE)
+        one_domain = evaluate_thermal_goodput(_sample_bound_cluster(accelerators=72), "dtc_liquid",
+                                              reference_date=REF_DATE)
+        self.assertTrue(one_domain.coherent_cluster_admitted)
+
+    def test_proof_age_at_snapshot_and_inclusive_caller_limit(self) -> None:
+        c = _sample_bound_cluster(upstream_fabric_qualification=_sample_upstream_qual(qualified_as_of="2026-05-31"))
+        for limit in (None, 1):
+            r = evaluate_thermal_goodput(dataclasses.replace(c, max_proof_age_days=limit), "dtc_liquid",
+                                          reference_date=REF_DATE)
+            self.assertTrue(r.coherent_cluster_admitted)
+            self.assertEqual(r.to_dict()["proof_age_days"], 1)
+            self.assertEqual(r.to_dict()["max_proof_age_days"], limit)
+        for limit in (0, -1, False, 1.0):
+            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, "max_proof_age_days"):
+                validate_thermal_cluster(dataclasses.replace(c, max_proof_age_days=limit), REF_DATE)
+        ancient = _sample_bound_cluster(upstream_fabric_qualification=_sample_upstream_qual(qualified_as_of="0001-01-01"))
+        self.assertGreater(evaluate_thermal_goodput(ancient, "dtc_liquid", reference_date=REF_DATE).proof_age_days, 365)
+        with self.assertRaisesRegex(ValueError, "max_proof_age_days"):
+            validate_thermal_cluster(dataclasses.replace(ancient, max_proof_age_days=365), REF_DATE)
+
+    def test_refusals_are_unranked_even_when_all_tiers_fail(self) -> None:
+        rows = rank_cooling_tiers(_sample_bound_cluster(rack_it_kw=201), reference_date=REF_DATE)
+        self.assertEqual(len(rows), 4)
+        for row in rows:
+            self.assertIsNone(row["thermal_rank"])
+            self.assertIsNone(row["coherent_rank"])
+            self.assertEqual(row["capacity_basis"], "diagnostic_only")
+        thermal = rank_cooling_tiers(_sample_cluster(), reference_date=REF_DATE)
+        self.assertEqual([r["thermal_rank"] for r in thermal], [1, 2, None, None])
+        self.assertTrue(all(r["coherent_rank"] is None for r in thermal))
+        bound = rank_cooling_tiers(_sample_bound_cluster(), reference_date=REF_DATE)
+        self.assertEqual([r["coherent_rank"] for r in bound], [1, 2, None, None])
+
+    def test_one_hot_rack_refusal_recovers_only_when_both_scenarios_clear(self) -> None:
+        c = _sample_bound_cluster(rack_it_kw=110.0, hottest_rack_it_kw=133.0)
+        corrected = dataclasses.replace(c, hottest_rack_it_kw=132.0)
+        for cluster, scenario, admitted in ((c, 130, False), (corrected, 133, False), (corrected, 132, True)):
+            with self.subTest(cluster_hot=cluster.hottest_rack_it_kw, scenario_hot=scenario):
+                r = evaluate_thermal_goodput(
+                    cluster, "dtc_liquid", hottest_rack_it_kw=scenario, reference_date=REF_DATE
+                )
+                self.assertEqual(r.coherent_cluster_admitted, admitted)
+                self.assertEqual(r.capacity_basis, "qualified_simulation" if admitted else "diagnostic_only")
+                self.assertEqual(r.hottest_rack_it_kw, max(scenario, cluster.hottest_rack_it_kw))
+
     def test_refuses_multi_site_over_ceiling_future_date_and_nan(self) -> None:
         with self.assertRaises(ValueError):
             validate_thermal_cluster(_sample_cluster(single_coherent_site=False), REF_DATE)
@@ -353,7 +529,7 @@ class TestThermalGoodput(unittest.TestCase):
         self.assertTrue(COOLING_TIERS["dtc_liquid"].has_cdu_loop)
         self.assertTrue(COOLING_TIERS["immersion"].has_cdu_loop)
 
-        c_air = CoherentThermalCluster("x", True, 4608, 16384, 72, 30.0, 1.0, "2026-06-01", ("loop",))
+        c_air = CoherentThermalCluster("x", True, 4608, 16384, 72, 20.0, 1.0, "2026-06-01", ("loop",))
         r_no_fault = evaluate_thermal_goodput(
             c_air, "air", cdu_pump_failover=False, min_goodput_floor=0.89, reference_date=REF_DATE
         )
@@ -361,7 +537,7 @@ class TestThermalGoodput(unittest.TestCase):
             c_air, "air", cdu_pump_failover=True, min_goodput_floor=0.89, reference_date=REF_DATE
         )
 
-        self.assertAlmostEqual(r_cdu_fault.effective_pue, 1.45, places=6)
+        self.assertAlmostEqual(r_cdu_fault.effective_pue, 1.0775, places=6)
         self.assertAlmostEqual(r_cdu_fault.collective_goodput_ratio, 0.900, places=6)
         self.assertEqual(r_cdu_fault.effective_pue, r_no_fault.effective_pue)
         self.assertEqual(r_cdu_fault.collective_goodput_ratio, r_no_fault.collective_goodput_ratio)
@@ -376,7 +552,7 @@ class TestThermalGoodput(unittest.TestCase):
         by_tier = {row["tier_id"]: row for row in ranked}
         self.assertFalse(by_tier["air"]["cdu_failover_applied"])
         self.assertEqual(by_tier["air"]["cdu_failover_note"], "not_applicable_no_cdu_loop")
-        self.assertAlmostEqual(by_tier["air"]["effective_pue"], 1.45, places=4)
+        self.assertAlmostEqual(by_tier["air"]["effective_pue"], 1.0775, places=4)
         self.assertTrue(by_tier["air"]["thermal_admitted"])
         self.assertTrue(by_tier["dtc_liquid"]["cdu_failover_applied"])
 
@@ -395,7 +571,7 @@ class TestThermalGoodput(unittest.TestCase):
     def test_as_th_3_derated_thermal_hard_cutoff_boundaries_under_heat(self) -> None:
         base = CoherentThermalCluster("x", True, 4608, 16384, 72, 120.0, 1.0, "2026-06-01", ("loop",))
 
-        # DTC +15C: nameplate=132.0, derated=108.24, hard_cutoff=1.35*108.24=146.124
+        # DTC +15C: the ladder's 132 kW ceiling binds before 1.35 * 108.24 = 146.124.
         r_140 = evaluate_thermal_goodput(
             dataclasses.replace(base, rack_it_kw=140.0),
             "dtc_liquid",
@@ -405,8 +581,10 @@ class TestThermalGoodput(unittest.TestCase):
         )
         self.assertAlmostEqual(r_140.nameplate_max_rack_kw, 132.0, places=3)
         self.assertAlmostEqual(r_140.effective_derated_max_rack_kw, 108.24, places=3)
-        self.assertAlmostEqual(r_140.hard_cutoff_rack_kw, 146.124, places=3)
-        self.assertTrue(r_140.thermal_admitted)
+        self.assertAlmostEqual(r_140.derated_cutoff_rack_kw, 146.124, places=3)
+        self.assertEqual(r_140.hard_cutoff_rack_kw, 132.0)
+        self.assertFalse(r_140.thermal_admitted)
+        self.assertIn("binding=ladder", r_140.refusal_reason)
         self.assertLess(r_140.thermal_throttle_ratio, 1.0)
 
         for over_kw in (150.0, 178.2):
@@ -423,7 +601,8 @@ class TestThermalGoodput(unittest.TestCase):
                 d = r_over.to_dict()
                 self.assertAlmostEqual(d["nameplate_max_rack_kw"], 132.0, places=3)
                 self.assertAlmostEqual(d["effective_derated_max_rack_kw"], 108.24, places=3)
-                self.assertAlmostEqual(d["hard_cutoff_rack_kw"], 146.124, places=3)
+                self.assertAlmostEqual(d["derated_cutoff_rack_kw"], 146.124, places=3)
+                self.assertEqual(d["hard_cutoff_rack_kw"], 132.0)
 
     # --- AS-TH-4 regressions: physical bounds, finite metrics, strict JSON ---
 

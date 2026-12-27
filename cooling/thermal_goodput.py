@@ -1,16 +1,16 @@
-"""Thermal-Throttling Collective Cascade & Tokens-per-Facility-MW Engine (cooling-pue-ladder).
+"""Simulated collective goodput and useful accelerator equivalents per facility MW.
 
 Extends the cooling ladder from facility PUE alone to coherent-cluster thermal
 envelope evaluation and useful capacity per total facility MW:
 - Evaluates Air, Rear-Door Heat Exchanger (RDHx), Direct-to-Chip (DTC) Liquid, and Immersion
   across high-density AI racks.
-- Models auxiliary CDU pump & chiller loads alongside silicon junction-temperature throttling,
-  distinguishing equipment absence (`has_cdu_loop=False` on air) from non-redundant liquid CDUs.
+- Uses ladder ceilings and PUE, with explicit heat and pump-failover penalties.
+- Models throttling from rack loading relative to available cooling capacity.
 - Captures the synchronous collective cascade: a single thermally throttled hot rack inside a
   coherent NVLink/InfiniBand/ICI training domain slows the entire gang to the slowest rank
   (`max(rack_it_kw, hottest_rack_it_kw)`), while total facility MW scales with average `rack_it_kw`.
-- Enforces the hard thermal safety cutoff on the derated available cooling ceiling and keeps
-  thermal fit (`thermal_admitted`) strictly separate from full coherent-cluster admission
+- Enforces the lower of the ladder and stress cutoffs and keeps
+  thermal fit (`thermal_admitted`) strictly separate from simulated coherent-cluster admission
   (`coherent_cluster_admitted`), which requires an explicit upstream coherent-fabric qualification.
 
 All outputs are labelled `SIMULATED`; cooling tier ceilings carry dated `ASSUMPTION` provenance.
@@ -22,8 +22,11 @@ import datetime
 import json
 import math
 import re
-from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import asdict, dataclass
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from . import ladder
 
 _CANONICAL_ISO_DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
 
@@ -36,6 +39,8 @@ MAX_ACCELERATORS_PER_FABRIC = 100_000_000
 MAX_SCALE_OUT_OVERSUBSCRIPTION = 1_000.0
 MAX_BANDWIDTH_GBPS = 10_000_000.0
 HARD_REFUSAL_MULTIPLIER = 1.35
+CLIMATE = "temperate"
+WATER_MODE = "evaporative"
 
 FABRIC_STATUS_THERMAL_ONLY = "thermal_envelope_only_requires_upstream_fabric_v1"
 FABRIC_STATUS_UPSTREAM_BOUND = "upstream_fabric_bound"
@@ -44,55 +49,33 @@ FABRIC_STATUS_UPSTREAM_BOUND = "upstream_fabric_bound"
 @dataclass(frozen=True)
 class CoolingTierSpec:
     tier_id: str
-    max_rack_kw_unthrottled: float
-    base_pue: float
-    cdu_aux_fraction_of_it: float
+    rung_name: str
     has_cdu_loop: bool
     n_plus_1_cdu_supported: bool
     evidence_class: str = "ASSUMPTION"
     as_of: str = "2026-06-01"
-    source: str = "Public high-density AI liquid-cooling thermal envelope assumptions."
+    source: str = "cooling.ladder.RUNGS and cooling.ladder.pue with simulated heat and pump penalties"
+
+    @property
+    def max_rack_kw_unthrottled(self) -> float:
+        return ladder.rung(self.rung_name).max_kw_per_rack
+
+    @property
+    def base_pue(self) -> float:
+        return ladder.pue(ladder.rung(self.rung_name), CLIMATE, WATER_MODE)
 
 
-COOLING_TIERS: Dict[str, CoolingTierSpec] = {
-    "air": CoolingTierSpec(
-        "air",
-        max_rack_kw_unthrottled=35.0,
-        base_pue=1.45,
-        cdu_aux_fraction_of_it=0.0,
-        has_cdu_loop=False,
-        n_plus_1_cdu_supported=False,
-    ),
-    "rdhx": CoolingTierSpec(
-        "rdhx",
-        max_rack_kw_unthrottled=65.0,
-        base_pue=1.28,
-        cdu_aux_fraction_of_it=0.02,
-        has_cdu_loop=True,
-        n_plus_1_cdu_supported=True,
-    ),
-    "dtc_liquid": CoolingTierSpec(
-        "dtc_liquid",
-        max_rack_kw_unthrottled=132.0,
-        base_pue=1.18,
-        cdu_aux_fraction_of_it=0.045,
-        has_cdu_loop=True,
-        n_plus_1_cdu_supported=True,
-    ),
-    "immersion": CoolingTierSpec(
-        "immersion",
-        max_rack_kw_unthrottled=180.0,
-        base_pue=1.10,
-        cdu_aux_fraction_of_it=0.035,
-        has_cdu_loop=True,
-        n_plus_1_cdu_supported=True,
-    ),
-}
+COOLING_TIERS: Mapping[str, CoolingTierSpec] = MappingProxyType({
+    "air": CoolingTierSpec("air", "contained-air", has_cdu_loop=False, n_plus_1_cdu_supported=False),
+    "rdhx": CoolingTierSpec("rdhx", "rear-door-hx", has_cdu_loop=True, n_plus_1_cdu_supported=True),
+    "dtc_liquid": CoolingTierSpec("dtc_liquid", "direct-to-chip", has_cdu_loop=True, n_plus_1_cdu_supported=True),
+    "immersion": CoolingTierSpec("immersion", "immersion", has_cdu_loop=True, n_plus_1_cdu_supported=True),
+})
 
 
 def _require_nonempty_str(name: str, value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name} must be a non-empty string, got {value!r}")
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise ValueError(f"{name} must be a non-empty printable string, got {value!r}")
     return value
 
 
@@ -190,19 +173,38 @@ class CoherentThermalCluster:
     workload_id: Optional[str] = None
     min_scale_out_bw_gbps_per_accel: Optional[float] = None
     min_storage_checkpoint_bw_gbps: Optional[float] = None
+    max_proof_age_days: Optional[int] = None
 
 
 @dataclass(frozen=True)
 class ThermalGoodputResult:
     fabric_id: str
     tier_id: str
+    rung_name: str
+    climate: str
+    water_mode: str
+    base_pue: float
+    single_coherent_site: bool
     accelerators: int
+    accelerators_per_rack: int
+    max_accelerators_per_fabric: int
+    failure_domains: Tuple[str, ...]
+    scale_out_oversubscription: float
+    ambient_excursion_c: float
+    min_goodput_floor: float
+    cdu_pump_failover: bool
+    allow_retrospective_assumptions: bool
+    max_proof_age_days: Optional[int]
+    proof_age_days: Optional[int]
     rack_count: int
     rack_it_kw: float
+    cluster_hottest_rack_it_kw: Optional[float]
+    scenario_hottest_rack_it_kw: Optional[float]
     hottest_rack_it_kw: float
     rack_load_profile: str
     nameplate_max_rack_kw: float
     effective_derated_max_rack_kw: float
+    derated_cutoff_rack_kw: float
     hard_cutoff_rack_kw: float
     effective_pue: float
     total_facility_mw: float
@@ -239,54 +241,19 @@ class ThermalGoodputResult:
     retrospective_assumptions_used: bool
     evidence_class: str = "SIMULATED"
 
+    @property
+    def capacity_basis(self) -> str:
+        """A refused or unbound simulation can inform diagnostics only."""
+        return "qualified_simulation" if self.coherent_cluster_admitted else "diagnostic_only"
+
     def to_dict(self) -> Dict[str, Any]:
-        return {
-            "schema_version": "thermal-goodput/v1",
-            "evidence_class": self.evidence_class,
-            "tier_evidence_class": self.tier_evidence_class,
-            "tier_as_of": self.tier_as_of,
-            "cluster_as_of": self.cluster_as_of,
-            "reference_date": self.reference_date,
-            "tier_source": self.tier_source,
-            "retrospective_assumptions_used": self.retrospective_assumptions_used,
-            "fabric_id": self.fabric_id,
-            "tier_id": self.tier_id,
-            "accelerators": self.accelerators,
-            "rack_count": self.rack_count,
-            "rack_it_kw": round(self.rack_it_kw, 3),
-            "hottest_rack_it_kw": round(self.hottest_rack_it_kw, 3),
-            "rack_load_profile": self.rack_load_profile,
-            "nameplate_max_rack_kw": round(self.nameplate_max_rack_kw, 3),
-            "effective_derated_max_rack_kw": round(self.effective_derated_max_rack_kw, 3),
-            "hard_cutoff_rack_kw": round(self.hard_cutoff_rack_kw, 3),
-            "effective_pue": round(self.effective_pue, 4),
-            "total_facility_mw": round(self.total_facility_mw, 6),
-            "thermal_throttle_ratio": round(self.thermal_throttle_ratio, 4),
-            "collective_goodput_ratio": round(self.collective_goodput_ratio, 4),
-            "useful_accelerators": round(self.useful_accelerators, 2),
-            "useful_accelerators_per_facility_mw": round(self.useful_accelerators_per_facility_mw, 2),
-            "cdu_failover_applied": self.cdu_failover_applied,
-            "cdu_failover_note": self.cdu_failover_note,
-            "thermal_admitted": self.thermal_admitted,
-            "coherent_cluster_admitted": self.coherent_cluster_admitted,
-            "fabric_qualification_status": self.fabric_qualification_status,
-            "upstream_qualification_id": self.upstream_qualification_id,
-            "requested_site_id": self.requested_site_id,
-            "requested_workload_id": self.requested_workload_id,
-            "requested_scale_up_domain_size": self.requested_scale_up_domain_size,
-            "requested_min_scale_out_bw_gbps_per_accel": self.requested_min_scale_out_bw_gbps_per_accel,
-            "requested_min_storage_checkpoint_bw_gbps": self.requested_min_storage_checkpoint_bw_gbps,
-            "qualified_site_id": self.qualified_site_id,
-            "qualified_fabric_id": self.qualified_fabric_id,
-            "qualified_workload_id": self.qualified_workload_id,
-            "qualified_scale_up_domain_size": self.qualified_scale_up_domain_size,
-            "qualified_scale_out_bw_gbps_per_accel": self.qualified_scale_out_bw_gbps_per_accel,
-            "qualified_storage_checkpoint_bw_gbps": self.qualified_storage_checkpoint_bw_gbps,
-            "upstream_qualified_as_of": self.upstream_qualified_as_of,
-            "upstream_qualification_evidence_class": self.upstream_qualification_evidence_class,
-            "refusal_reason": self.refusal_reason,
-            "coherent_refusal_reason": self.coherent_refusal_reason,
-        }
+        # Keep the exact floats used in the decision, including adjacent inputs
+        # that would collapse to one value at presentation precision.
+        row = asdict(self)
+        row["schema_version"] = "thermal-goodput/v1"
+        row["failure_domains"] = list(self.failure_domains)
+        row["capacity_basis"] = self.capacity_basis
+        return row
 
 
 def _validate_upstream_qualification(
@@ -298,6 +265,7 @@ def _validate_upstream_qualification(
     cluster_scale_up_domain_size: Optional[int],
     cluster_min_scale_out_bw_gbps_per_accel: Optional[float],
     cluster_min_storage_checkpoint_bw_gbps: Optional[float],
+    max_proof_age_days: Optional[int],
     cluster_date: datetime.date,
     ref_date: datetime.date,
 ) -> None:
@@ -386,7 +354,9 @@ def _validate_upstream_qualification(
             f"cannot be newer than evaluation cutoff ({cutoff_date.isoformat()}; "
             f"cluster_as_of={cluster_date.isoformat()}, reference_date={ref_date.isoformat()})"
         )
-    if qual.evidence_class not in {"SIMULATED", "MEASURED"}:
+    if max_proof_age_days is not None and (cutoff_date - qual_date).days > max_proof_age_days:
+        raise ValueError("Refused: upstream qualification exceeds max_proof_age_days at the cluster snapshot")
+    if not isinstance(qual.evidence_class, str) or qual.evidence_class not in {"SIMULATED", "MEASURED"}:
         raise ValueError(
             f"upstream_fabric_qualification.evidence_class must be 'SIMULATED' or 'MEASURED', got {qual.evidence_class!r}"
         )
@@ -447,6 +417,12 @@ def validate_thermal_cluster(
         )
     if accelerators > max_per_fabric:
         raise ValueError("Refused: accelerators exceed single-fabric max_accelerators_per_fabric")
+    if explicit_scale_up_domain is not None and accelerators < explicit_scale_up_domain:
+        raise ValueError("Refused: accelerators cannot fill one requested scale_up_domain_size")
+    if cluster.max_proof_age_days is not None and (
+        type(cluster.max_proof_age_days) is not int or cluster.max_proof_age_days < 0
+    ):
+        raise ValueError("max_proof_age_days must be a nonnegative integer or None")
 
     racks = (accelerators + acc_per_rack - 1) // acc_per_rack
     _require_positive_int("racks", racks, maximum=MAX_RACKS)
@@ -502,6 +478,7 @@ def validate_thermal_cluster(
             cluster_scale_up_domain_size=explicit_scale_up_domain,
             cluster_min_scale_out_bw_gbps_per_accel=cluster_min_scale_out_bw,
             cluster_min_storage_checkpoint_bw_gbps=cluster_min_storage_bw,
+            max_proof_age_days=cluster.max_proof_age_days,
             cluster_date=cluster_date,
             ref_date=ref_date,
         )
@@ -603,13 +580,19 @@ def evaluate_thermal_goodput(
     # does not reduce PUE below tier baseline or raise nameplate silicon/rack limits.
     heat_excursion_c = max(0.0, amb_exc)
 
-    eff_pue = tier.base_pue + tier.cdu_aux_fraction_of_it + 0.008 * heat_excursion_c + cdu_pue_penalty
+    # The ladder already includes normal mechanical loads. Only the incremental
+    # failover load and ambient stress are added.
+    base_pue = tier.base_pue
+    eff_pue = base_pue + 0.008 * heat_excursion_c + cdu_pue_penalty
     facility_mw = total_it_mw * eff_pue
 
     nameplate_ceiling_kw = float(tier.max_rack_kw_unthrottled)
-    thermal_derate = max(0.50, 1.0 - 0.012 * heat_excursion_c - cdu_thermal_derate)
+    thermal_derate = 1.0 - 0.012 * heat_excursion_c - cdu_thermal_derate
+    if thermal_derate <= 0:
+        raise ValueError("No positive cooling capacity remains")
     eff_ceiling_kw = nameplate_ceiling_kw * thermal_derate
-    hard_cutoff_kw = eff_ceiling_kw * HARD_REFUSAL_MULTIPLIER
+    derated_cutoff_kw = eff_ceiling_kw * HARD_REFUSAL_MULTIPLIER
+    hard_cutoff_kw = min(nameplate_ceiling_kw, derated_cutoff_kw)
 
     # In a synchronous collective training job, thermal throttling on the hottest rack
     # caps the entire gang to the slowest rank.
@@ -634,6 +617,7 @@ def evaluate_thermal_goodput(
         ("total_facility_mw", facility_mw),
         ("nameplate_max_rack_kw", nameplate_ceiling_kw),
         ("effective_derated_max_rack_kw", eff_ceiling_kw),
+        ("derated_cutoff_rack_kw", derated_cutoff_kw),
         ("hard_cutoff_rack_kw", hard_cutoff_kw),
         ("thermal_throttle_ratio", throttle_ratio),
         ("collective_goodput_ratio", collective_goodput),
@@ -647,13 +631,14 @@ def evaluate_thermal_goodput(
     thermal_admitted = True
     if effective_hot_rack_kw > hard_cutoff_kw:
         thermal_admitted = False
+        binding = "ladder" if nameplate_ceiling_kw <= derated_cutoff_kw else "derated"
         refusal = (
-            f"thermal_envelope_exceeded:hot_rack_kw={effective_hot_rack_kw:.3f}"
-            f">hard_cutoff_rack_kw({hard_cutoff_kw:.3f})"
+            f"thermal_envelope_exceeded:hot_rack_kw={effective_hot_rack_kw}"
+            f">hard_cutoff_rack_kw({hard_cutoff_kw}),binding={binding}"
         )
     elif collective_goodput < floor:
         thermal_admitted = False
-        refusal = f"goodput_below_floor:{collective_goodput:.3f}<{floor:.3f}"
+        refusal = f"goodput_below_floor:{collective_goodput}<{floor}"
 
     qual = cluster.upstream_fabric_qualification
     req_min_scale_out_bw = (
@@ -700,13 +685,33 @@ def evaluate_thermal_goodput(
     result = ThermalGoodputResult(
         fabric_id=cluster.fabric_id,
         tier_id=tier_id,
+        rung_name=tier.rung_name,
+        climate=CLIMATE,
+        water_mode=WATER_MODE,
+        base_pue=base_pue,
+        single_coherent_site=cluster.single_coherent_site,
         accelerators=cluster.accelerators,
+        accelerators_per_rack=cluster.accelerators_per_rack,
+        max_accelerators_per_fabric=cluster.max_accelerators_per_fabric,
+        failure_domains=cluster.failure_domains,
+        scale_out_oversubscription=cluster.scale_out_oversubscription,
+        ambient_excursion_c=amb_exc,
+        min_goodput_floor=floor,
+        cdu_pump_failover=cdu_pump_failover,
+        allow_retrospective_assumptions=allow_retrospective_assumptions,
+        max_proof_age_days=cluster.max_proof_age_days,
+        proof_age_days=(
+            (cluster_date - datetime.date.fromisoformat(qual.qualified_as_of)).days if qual is not None else None
+        ),
         rack_count=racks,
         rack_it_kw=mean_rack_kw,
+        cluster_hottest_rack_it_kw=cluster.hottest_rack_it_kw,
+        scenario_hottest_rack_it_kw=hottest_rack_it_kw,
         hottest_rack_it_kw=effective_hot_rack_kw,
         rack_load_profile=rack_load_profile,
         nameplate_max_rack_kw=nameplate_ceiling_kw,
         effective_derated_max_rack_kw=eff_ceiling_kw,
+        derated_cutoff_rack_kw=derated_cutoff_kw,
         hard_cutoff_rack_kw=hard_cutoff_kw,
         effective_pue=eff_pue,
         total_facility_mw=facility_mw,
@@ -763,7 +768,10 @@ def rank_cooling_tiers(
     allow_retrospective_assumptions: bool = False,
     hottest_rack_it_kw: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
-    """Rank all cooling tiers by useful accelerators per total facility MW (admitted tiers first).
+    """Rank admitted tiers by useful accelerators per facility MW, then append refusals.
+
+    Select thermal_rank == 1 or coherent_rank == 1 for the corresponding winner.
+    An empty eligible set gives only unranked rows.
 
     Inapplicable CDU failover faults are automatically skipped on tiers with `has_cdu_loop=False`
     (e.g., air cooling) and explicitly annotated in each ranked record.
@@ -790,4 +798,12 @@ def rank_cooling_tiers(
             r.tier_id,
         )
     )
-    return [r.to_dict() for r in results]
+    # Keep refusal diagnostics available even when no tier is eligible.
+    return [
+        dict(
+            r.to_dict(),
+            thermal_rank=i if r.thermal_admitted else None,
+            coherent_rank=i if r.coherent_cluster_admitted else None,
+        )
+        for i, r in enumerate(results, start=1)
+    ]
