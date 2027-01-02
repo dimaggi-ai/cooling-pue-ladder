@@ -1,10 +1,15 @@
 name: tests
 on: [push, pull_request]
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -15,3 +20,5 @@ jobs:
         run: |
           python -c "import sys; from cooling.cli import main; sys.exit(main(['admit','--density','132','--need-ride-through','30']))"
           python -c "import sys; from cooling.cli import main; sys.exit(0 if main(['admit','--density','100','--halls','2']) == 1 else 1)"
+      - name: Run static CI guardrails (DG001-DG011)
+        run: python3 -B -W error tools/ci_guardrails.py --root . --source-dirs cooling,tools && python3 -B -W error tests/test_ci_guardrails.py
